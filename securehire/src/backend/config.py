@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     APP_ENV: str = "development"
     DEBUG: bool = False
     SECRET_KEY: str
-    ALLOWED_HOSTS: List[str] = ["localhost", "127.0.0.1", "backend"]
+    ALLOWED_HOSTS: List[str] = ["localhost", "127.0.0.1"]
 
     # Database
     DATABASE_URL: str

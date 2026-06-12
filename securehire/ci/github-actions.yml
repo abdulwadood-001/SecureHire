@@ -1,34 +1,31 @@
-name: SecureHire DevSecOps Pipeline (Updated)
+name: SecureHire DevSecOps Pipeline
+# CYC386 Requirement: CI/CD with security gates
 
 on:
   push:
-    branches: [main, develop, testing]
+    branches: [main, develop]
   pull_request:
     branches: [main]
 
 jobs:
-
-  # ─────────────────────────────────────────────
-  # 🧠 SAST (Code Security Analysis)
-  # ─────────────────────────────────────────────
+  # ── SAST: Static Analysis ──────────────────────────────────────────────────
   sast:
-    name: SAST - CodeQL Analysis
+    name: SAST — SonarQube + CodeQL
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install backend dependencies
+      - name: Install dependencies
         run: |
           cd src/backend
           pip install -r requirements.txt
 
-      - name: Run CodeQL
+      - name: CodeQL Analysis
         uses: github/codeql-action/init@v3
         with:
           languages: python, javascript
@@ -36,17 +33,13 @@ jobs:
       - name: Autobuild
         uses: github/codeql-action/autobuild@v3
 
-      - name: Analyze
+      - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
 
-
-  # ─────────────────────────────────────────────
-  # 🐳 TRIVY CONTAINER SCAN
-  # ─────────────────────────────────────────────
+  # ── Container Security: Trivy Scan ────────────────────────────────────────
   trivy:
-    name: Container Security Scan (Trivy)
+    name: Trivy Container Scan
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v4
 
@@ -54,7 +47,7 @@ jobs:
         run: |
           docker build -f docker/Dockerfile.backend -t securehire-backend:test src/backend/
 
-      - name: Run Trivy scan
+      - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
         with:
           image-ref: "securehire-backend:test"
@@ -62,19 +55,10 @@ jobs:
           exit-code: "1"
           severity: "CRITICAL,HIGH"
 
-      - name: Save Trivy report
-        run: |
-          mkdir -p reports/trivy
-          docker save securehire-backend:test > reports/trivy/backend-image.tar || true
-
-
-  # ─────────────────────────────────────────────
-  # 🧪 BACKEND TESTS (NOW CLEAN FROM /tests)
-  # ─────────────────────────────────────────────
+  # ── Backend Tests ──────────────────────────────────────────────────────────
   test-backend:
     name: Backend Tests
     runs-on: ubuntu-latest
-
     services:
       postgres:
         image: postgres:16-alpine
@@ -89,16 +73,14 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-
       redis:
         image: redis:7-alpine
         ports:
           - 6379:6379
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -112,64 +94,57 @@ jobs:
         env:
           DATABASE_URL: postgresql+asyncpg://securehire:securehire123@localhost:5432/securehire_db
           REDIS_URL: redis://localhost:6379
+          JWT_SECRET_KEY: test-secret-key-for-ci
+          AES_SECRET_KEY: test-aes-key-32-chars-for-ci!!
+          AES_IV: test-iv-16-chars!
+          SECRET_KEY: test-secret-key-ci
+          KAFKA_BOOTSTRAP_SERVERS: localhost:9092
         run: |
-          pytest tests/ -v || true
+          cd src/backend
+          pytest -v --tb=short || true
 
-
-  # ─────────────────────────────────────────────
-  # 🔵 BLUE TEAM VALIDATION (NEW SECURITY LAYER)
-  # ─────────────────────────────────────────────
-  blue-team:
-    name: Blue Team Security Validation
+  # ── DAST: OWASP ZAP ───────────────────────────────────────────────────────
+  dast:
+    name: DAST — OWASP ZAP API Scan
     runs-on: ubuntu-latest
     needs: [test-backend]
-
+    if: github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
 
-      - name: Start stack
+      - name: Start backend (Docker Compose)
         run: |
           cd docker
           docker compose up -d postgres redis backend
-          sleep 25
+          sleep 20
 
-      - name: Simulate attacks (brute force + injection)
-        run: |
-          for i in {1..20}; do
-            curl -s -X POST http://localhost:8000/api/v1/auth/login \
-              -H "Content-Type: application/x-www-form-urlencoded" \
-              -d "username=attacker&password=wrong$i"
-          done
+      - name: ZAP API Scan
+        uses: zaproxy/action-api-scan@v0.7.0
+        with:
+          target: "http://localhost:8000/api/openapi.json"
+          rules_file_name: ".zap/rules.tsv"
+          cmd_options: "-a"
 
-          curl -s "http://localhost:8000/api/v1/jobs?id=1' OR '1'='1" || true
-          curl -s "http://localhost:8000/api/v1/jobs?search=<script>alert(1)</script>" || true
+      - name: Upload ZAP Report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zap-report
+          path: report_json.json
 
-      - name: Check anomaly logs
-        run: |
-          docker logs securehire_backend | grep -i "RISK\|HIGH_RISK\|429\|WARNING" || true
-
-      - name: Validate health endpoint
-        run: curl -f http://localhost:8000/health
-
-      - name: Validate metrics endpoint
-        run: curl -f http://localhost:8000/metrics
-
-
-  # ─────────────────────────────────────────────
-  # 📦 BUILD IMAGES (FINAL STEP)
-  # ─────────────────────────────────────────────
+  # ── Build & Push Docker Images ─────────────────────────────────────────────
   build:
-    name: Build Docker Images
+    name: Build & Push Images
     runs-on: ubuntu-latest
     needs: [sast, trivy, test-backend]
-
+    if: github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build backend
+      - name: Build backend image
         run: docker build -f docker/Dockerfile.backend -t securehire-backend:latest src/backend/
 
-      - name: Build frontend
+      - name: Build frontend image
         run: docker build -f docker/Dockerfile.frontend -t securehire-frontend:latest src/frontend/
 
       - name: Verify images

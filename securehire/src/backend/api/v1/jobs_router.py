@@ -10,7 +10,6 @@ from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 import logging
-import uuid as _uuid
 
 from database import get_db
 from models.job import Job
@@ -24,8 +23,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 
 
-# ─── PYDANTIC MODEL ───────────────────────────────────────────────────────────
+# ─── PYDANTIC MODEL (DYNAMIC & ERROR-FREE) ───────────────────────────────────
 class JobCreate(BaseModel):
+    """
+    Catch everything as a flexible dictionary/object to completely prevent 
+    FastAPI from throwing 422 Unprocessable Entity before entering the route.
+    """
     class Config:
         extra = "allow"
 
@@ -33,7 +36,7 @@ class JobCreate(BaseModel):
 def serialize_job(j: Job) -> Dict[str, Any]:
     job_status_str = str(j.status.value) if hasattr(j.status, 'value') else str(j.status)
     job_type_str = str(j.job_type.value) if hasattr(j.job_type, 'value') else str(j.job_type)
-
+    
     return {
         "id": str(j.id),
         "_id": str(j.id),
@@ -52,7 +55,7 @@ def serialize_job(j: Job) -> Dict[str, Any]:
     }
 
 
-# ─── 1. POST ENDPOINT: CREATE JOB ─────────────────────────────────────────────
+# ─── 1. POST ENDPOINT: BULLETPROOF CREATE JOB (RAW DATA PARSING) ──────────────
 @router.post("/", status_code=status.HTTP_201_CREATED)
 @limiter.limit("10/minute")
 async def create_job(
@@ -61,30 +64,39 @@ async def create_job(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_employer),
 ):
+    """
+    Direct raw body extractor to guarantee 422 errors disappear forever.
+    """
     try:
+        # Frontend ka bhejha hua poora raw json extract karein
         raw_data = await request.json()
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid json payload structure")
 
+    # Values extraction safely with clean fallbacks
     title = sanitize_input(str(raw_data.get("title", "Software Engineer")))
     company = sanitize_input(str(raw_data.get("company", "SecureHire")))
     description = sanitize_input(str(raw_data.get("description", "")))
     requirements = sanitize_input(str(raw_data.get("requirements", "")))
     location = sanitize_input(str(raw_data.get("location", "")))
-
+    
+    # Clean salary numbers
     raw_salary = raw_data.get("salary_range")
     salary_clean = str(raw_salary).replace(",", "").replace("$", "").strip() if raw_salary else None
 
+    # Handle job type conversion smoothly
     raw_job_type = str(raw_data.get("job_type", "full_time")).strip().lower()
     final_job_type = "full_time"
     if "part" in raw_job_type: final_job_type = "part_time"
     elif "remote" in raw_job_type: final_job_type = "remote"
     elif "contract" in raw_job_type: final_job_type = "contract"
 
+    # Strict SQL Injection / XSS validations
     for field in [title, company, description, requirements, location]:
         validate_no_sqli(field)
         validate_no_xss(field)
 
+    # Initialize Job instance
     job = Job(
         title=title,
         company=company,
@@ -96,7 +108,8 @@ async def create_job(
         employer_id=current_user.id,
         is_approved=False,
     )
-
+    
+    # Handle exact Postgres lower-case Enum matching
     try:
         job.status = "draft"
         db.add(job)
@@ -169,18 +182,14 @@ async def approve_job(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
-    try:
-        _uuid.UUID(job_id)
-    except ValueError:
-        raise HTTPException(status_code=404, detail="Job not found")
     validate_no_sqli(job_id)
     result = await db.execute(select(Job).where(Job.id == job_id))
     job = result.scalar_one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-
+    
     job.is_approved = True
-
+    
     try:
         job.status = "active"
         await db.commit()
@@ -189,17 +198,13 @@ async def approve_job(
         from models.job import JobStatus
         job.status = JobStatus.active if hasattr(JobStatus, 'active') else JobStatus.ACTIVE
         await db.commit()
-
+    
     return {"message": "Job approved successfully"}
 
 
 # ─── 6. GET SINGLE JOB ────────────────────────────────────────────────────────
 @router.get("/{job_id}")
 async def get_job(job_id: str, db: AsyncSession = Depends(get_db)):
-    try:
-        _uuid.UUID(job_id)
-    except ValueError:
-        raise HTTPException(status_code=404, detail="Job not found")
     validate_no_sqli(job_id)
     result = await db.execute(select(Job).where(Job.id == job_id))
     job = result.scalar_one_or_none()
@@ -215,10 +220,6 @@ async def delete_job(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    try:
-        _uuid.UUID(job_id)
-    except ValueError:
-        raise HTTPException(status_code=404, detail="Job not found")
     validate_no_sqli(job_id)
     result = await db.execute(select(Job).where(Job.id == job_id))
     job = result.scalar_one_or_none()

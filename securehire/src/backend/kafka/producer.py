@@ -29,6 +29,7 @@ async def init_kafka_producer():
             security_protocol=settings.KAFKA_SECURITY_PROTOCOL,
             acks="all",           # Wait for all replicas
             enable_idempotence=True,  # Exactly-once semantics
+            max_in_flight_requests_per_connection=5,
         )
         await _producer.start()
         logger.info("✅ Kafka producer initialized")

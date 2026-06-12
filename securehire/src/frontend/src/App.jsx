@@ -4,7 +4,7 @@ import LandingPage from './pages/LandingPage'
 import LoginPage from './pages/LoginPage'
 import RegisterPage from './pages/RegisterPage'
 import JobsPage from './pages/JobsPage'
-import JobDetailPage from "./pages/JobDetailPage.jsx";
+import JobDetailPage from './pages/JobDetailPage'
 import EmployerDashboard from './pages/EmployerDashboard'
 import MyApplicationsPage from './pages/MyApplicationsPage'
 import ApplicationsPage from './pages/ApplicationsPage'

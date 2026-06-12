@@ -1,8 +1,7 @@
 version: "3.9"
 
 # CYC386 — SecureHire Full Stack
-# Run from: securehire/docker/
-#   docker compose up --build
+# docker compose up --build
 
 services:
 
@@ -45,20 +44,13 @@ services:
     networks:
       - securehire_net
 
-  # ── Zookeeper ───────────────────────────────────────────────────────────────
+  # ── Zookeeper (for Kafka) ───────────────────────────────────────────────────
   zookeeper:
     image: confluentinc/cp-zookeeper:7.6.0
     container_name: securehire_zookeeper
     environment:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
-    # FIX: use zookeeper-shell instead of nc (nc not available in this image)
-    healthcheck:
-      test: ["CMD-SHELL", "zookeeper-shell localhost:2181 ls / > /dev/null 2>&1"]
-      interval: 10s
-      timeout: 10s
-      retries: 10
-      start_period: 30s
     networks:
       - securehire_net
 
@@ -67,8 +59,7 @@ services:
     image: confluentinc/cp-kafka:7.6.0
     container_name: securehire_kafka
     depends_on:
-      zookeeper:
-        condition: service_healthy
+      - zookeeper
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
@@ -77,23 +68,17 @@ services:
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
     ports:
       - "9092:9092"
-    healthcheck:
-      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list"]
-      interval: 15s
-      timeout: 10s
-      retries: 10
-      start_period: 30s
     networks:
       - securehire_net
 
   # ── Backend API ─────────────────────────────────────────────────────────────
   backend:
     build:
-      context: ../src/backend
+      context: ./src/backend
       dockerfile: ../../docker/Dockerfile.backend
     container_name: securehire_backend
     env_file:
-      - ../src/backend/.env
+      - ./src/backend/.env
     environment:
       DATABASE_URL: postgresql+asyncpg://securehire:securehire123@postgres:5432/securehire_db
       REDIS_URL: redis://redis:6379
@@ -106,8 +91,7 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - backend_logs:/app/logs
-    user: "1001:1001"
+      - ./src/backend/logs:/app/logs
     restart: unless-stopped
     networks:
       - securehire_net
@@ -115,7 +99,7 @@ services:
   # ── Frontend ────────────────────────────────────────────────────────────────
   frontend:
     build:
-      context: ../src/frontend
+      context: ./src/frontend
       dockerfile: ../../docker/Dockerfile.frontend
     container_name: securehire_frontend
     ports:
@@ -131,7 +115,7 @@ services:
     image: prom/prometheus:v2.52.0
     container_name: securehire_prometheus
     volumes:
-      - ../monitor/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitor/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
       - "9090:9090"
     command:
@@ -160,7 +144,6 @@ volumes:
   postgres_data:
   redis_data:
   grafana_data:
-  backend_logs:
 
 networks:
   securehire_net:
